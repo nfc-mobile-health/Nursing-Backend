@@ -146,7 +146,7 @@ async function main() {
         const Record = require('../models/Record');
         r = await api('POST', '/api/patients/register', { patientId: 'P2', name: 'p2', pin: '2468' });
         const p2Key = key(r);
-        const visit = { patientId: 'P2', nurseId: 'N1', date: '2026-11-25', time: '10:00', bp: '120/80' };
+        const visit = { patientId: 'P2', nurseId: 'N1', date: '2026-11-25', time: '10:00', bp: '120/80', obs: 'ok' };
         const nurseAuth = { 'x-nurse-id': 'N1', 'x-pin': '4829' };
         r = await api('POST', '/api/records', visit);
         check('upload without PIN -> 401 (finding 4)', r.status === 401);
@@ -174,6 +174,33 @@ async function main() {
         }
         r = await api('GET', '/api/records/P2', null, nurseAuth);
         check('nurse sees the uploaded visit', r.json.count === 1 && r.json.records[0].bp === '120/80');
+        const firstId = r.json.records[0]._id;
+
+        console.log('\nRecords: retries, validation, visit order');
+        r = await api('POST', '/api/records', visit, { 'x-pin': '4829' });
+        check('same visit again -> 200 already stored, same id (finding 8)', r.status === 200 && String(r.json.recordId) === String(firstId));
+        check('still one record', (await Record.countDocuments({ patientId: 'P2' })) === 1);
+        r = await api('POST', '/api/records', { ...visit, time: undefined }, { 'x-pin': '4829' });
+        check('missing time -> 400', r.status === 400);
+        r = await api('POST', '/api/records', { ...visit, date: '25/11/2026' }, { 'x-pin': '4829' });
+        check('bad date format -> 400 naming the field', r.status === 400 && r.json.message.includes('date'));
+        r = await api('POST', '/api/records', { ...visit, time: '11:00', hr: 'abc' }, { 'x-pin': '4829' });
+        check('non-numeric hr -> 400 naming the field', r.status === 400 && r.json.message.includes('hr'));
+        // Late upload: an older visit arrives after the newer one (offline CAD batch).
+        r = await api('POST', '/api/records', { ...visit, date: '2026-11-24', time: '09:00', bp: '140/90' }, { 'x-pin': '4829' });
+        check('older visit uploaded late -> 201', r.status === 201);
+        r = await api('GET', '/api/records/P2/latest', null, nurseAuth);
+        check('/latest is the newest visit, not the last upload (finding 7)', r.json.record?.bp === '120/80');
+        r = await api('GET', '/api/records/P2', null, nurseAuth);
+        check('list is newest visit first', r.json.records.map(x => x.date).join() === '2026-11-25,2026-11-24');
+
+        r = await api('GET', '/api/patients/P2', null, nurseAuth);
+        check('patient details[] built from records, newest first (finding 12)',
+            r.json.patient?.details?.length === 2 && r.json.patient.details[0].bp === '120/80' && !('obs' in r.json.patient.details[0]));
+        await mongoose.connection.collection('patients').updateOne({ patientId: 'P2' }, { $set: { certId: 'old', details: ['x'] } });
+        r = await api('POST', '/api/patients/login', { patientId: 'P2', pin: '2468' });
+        check('legacy certId/details on old docs are not returned', !('certId' in r.json.patient) && r.json.patient.details.length === 2);
+
         r = await api('GET', '/api/patients/P2', null, nurseAuth);
         check('nurse gets patient profile but NOT the private key', r.json.patient?.patientId === 'P2' && !key(r));
         r = await api('GET', '/api/patients/P2', null, { 'x-pin': '2468' });

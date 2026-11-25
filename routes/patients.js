@@ -1,8 +1,16 @@
 const express = require('express');
 const router = express.Router();
 const Patient = require('../models/Patient');
+const Record = require('../models/Record');
 const { issueOrReuse, getUsableCredentials } = require('../services/credentialStore');
 const { hashPin, isValidPin, checkPin, authorizeRead } = require('../services/pinAuth');
+
+// Profile plus visit summaries, newest first, under the `details` key older apps read.
+async function withHistory(patient) {
+    const details = await Record.find({ patientId: patient.patientId }).newestFirst()
+        .select('patientId nurseId date time bp hr temp oxygenLevel createdAt');
+    return { ...patient.toJSON(), details };
+}
 
 // Register a patient and issue their credential.
 // Idempotent: re-registering an existing patient needs their PIN and returns the
@@ -73,8 +81,7 @@ router.post('/login', async (req, res) => {
             return res.status(400).json({ success: false, message: 'patientId is required' });
         }
 
-        const patient = await Patient.findOne({ patientId })
-            .populate({ path: 'details', options: { sort: { createdAt: -1 } } });
+        const patient = await Patient.findOne({ patientId });
 
         if (!patient) {
             return res.status(404).json({ success: false, message: 'Patient ID not found. Please register first.' });
@@ -94,7 +101,7 @@ router.post('/login', async (req, res) => {
         res.json({
             success: true,
             message: 'Login successful',
-            patient,
+            patient: await withHistory(patient),
             credentials
         });
     } catch (err) {
@@ -103,7 +110,7 @@ router.post('/login', async (req, res) => {
     }
 });
 
-// Get patient profile with their full details history populated.
+// Get patient profile with their visit history.
 // Readable by the patient (x-pin) or any nurse (x-nurse-id + x-pin).
 // Credentials (incl. private key) are returned only to the patient themselves.
 router.get('/:patientId', async (req, res) => {
@@ -111,8 +118,7 @@ router.get('/:patientId', async (req, res) => {
         const auth = await authorizeRead(req, req.params.patientId);
         if (auth.error) return res.status(auth.error.status).json({ success: false, message: auth.error.message });
 
-        const patient = await Patient.findOne({ patientId: req.params.patientId })
-            .populate({ path: 'details', options: { sort: { createdAt: -1 } } });
+        const patient = await Patient.findOne({ patientId: req.params.patientId });
         if (!patient) return res.status(404).json({ success: false, message: 'Patient not found' });
 
         let credentials = null;
@@ -124,7 +130,7 @@ router.get('/:patientId', async (req, res) => {
             }
         }
 
-        res.json({ success: true, patient, credentials });
+        res.json({ success: true, patient: await withHistory(patient), credentials });
     } catch (err) {
         res.status(500).json({ success: false, message: err.message });
     }

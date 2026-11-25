@@ -43,16 +43,6 @@ const patientSchema = new mongoose.Schema({
         type: String,
         trim: true
     },
-    // Array of Detail _ids for this patient's visit history
-    details: [{
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'Detail'
-    }],
-    // cert_id issued by the TCA server for this patient's device
-    certId: {
-        type: String,
-        default: null
-    },
     // Hashed PIN (salt:hash) for patient login authentication
     pin: {
         type: String,
@@ -75,6 +65,9 @@ patientSchema.set('toJSON', {
         delete ret.pin;
         delete ret.failedPins;
         delete ret.lockedUntil;
+        // Legacy fields still present on old documents
+        delete ret.details;
+        delete ret.certId;
         return ret;
     }
 });
