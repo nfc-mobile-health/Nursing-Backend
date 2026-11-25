@@ -63,6 +63,7 @@ async function main() {
         return { status: res.status, json: await res.json() };
     };
     const key = r => r.json.credentials?.privateKey;
+    await mongoose.connect(uri);
 
     try {
         console.log('Nurse register / login / GET');
@@ -105,8 +106,43 @@ async function main() {
         r = await api('GET', '/api/patients/P1?pin=1357');
         check('GET with ?pin= gives no key', !key(r));
 
+        console.log('\nCredentials rotate / revoke');
+        const Credential = require('../models/Credential');
+        r = await api('POST', '/api/credentials/rotate', { ownerId: 'N1' });
+        check('rotate without PIN -> 401, no key (finding 2)', r.status === 401 && !key(r));
+        r = await api('POST', '/api/credentials/rotate', { ownerId: 'GHOST', role: 'patient' }, { 'x-pin': '1234' });
+        check('rotate unregistered ID -> 404', r.status === 404 && !key(r));
+        r = await api('POST', '/api/credentials/rotate', { ownerId: 'N1', role: 'patient' }, { 'x-pin': '1357' });
+        check("rotate nurse's ID with a patient PIN and role -> 401", r.status === 401 && !key(r));
+        r = await api('POST', '/api/credentials/rotate', { ownerId: 'N1', role: '__proto__' }, { 'x-pin': '4829' });
+        check('odd role string still uses stored role -> 200', r.status === 200);
+        r = await api('POST', '/api/credentials/rotate', { ownerId: 'N1' }, { 'x-pin': '4829' });
+        const rotatedKey = key(r);
+        check('rotate with PIN -> 200, new key', r.status === 200 && rotatedKey && rotatedKey !== nurseKey);
+        r = await api('POST', '/api/nurses/login', { nurseId: 'N1', pin: '4829' });
+        check('login returns rotated key', key(r) === rotatedKey);
+        r = await api('POST', '/api/credentials/rotate', { ownerId: 'GHOST2', role: 'x' }, { 'x-pin': '1234' });
+        check('unknown role -> 400', r.status === 400);
+
+        r = await api('POST', '/api/credentials/revoke', { ownerId: 'P1' });
+        check('revoke without PIN -> 401', r.status === 401);
+        r = await api('POST', '/api/credentials/revoke', { ownerId: 'P1' }, { 'x-pin': '0000' });
+        check('revoke wrong PIN -> 401', r.status === 401);
+        r = await api('POST', '/api/patients/login', { patientId: 'P1', pin: '1357' });
+        check('credential still usable after failed revokes', !!key(r));
+        r = await api('POST', '/api/credentials/revoke', { ownerId: 'P1' }, { 'x-pin': '1357' });
+        check('revoke with PIN -> 200', r.status === 200);
+        r = await api('POST', '/api/patients/login', { patientId: 'P1', pin: '1357' });
+        check('login after revoke -> no key', r.status === 200 && !key(r));
+
+        console.log('\nSame ID in both roles');
+        r = await api('POST', '/api/patients/register', { patientId: 'N1', name: 'imposter', pin: '9999' });
+        check("patient registering a nurse's ID gets no key", !key(r));
+        r = await api('POST', '/api/patients/login', { patientId: 'N1', pin: '9999' });
+        check("...and can't log in to the nurse's key", !key(r));
+        check("nurse's credential untouched", (await Credential.findOne({ ownerId: 'N1' }))?.role === 'nurse');
+
         console.log('\nLegacy account without PIN');
-        await mongoose.connect(uri);
         await mongoose.connection.collection('nurses').insertOne({ nurseId: 'N0', name: 'old', pointOfCare: 'hospital', pin: null });
         r = await api('POST', '/api/nurses/login', { nurseId: 'N0', pin: '1111' });
         check('login -> 403, PIN not claimed', r.status === 403);

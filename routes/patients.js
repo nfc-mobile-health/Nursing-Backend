@@ -86,7 +86,7 @@ router.post('/login', async (req, res) => {
         // Credentials returned for authorized patient session
         let credentials = null;
         try {
-            credentials = await getUsableCredentials(patientId);
+            credentials = await getUsableCredentials(patientId, 'patient');
         } catch (e) {
             console.error('[PATIENTS] Credential fetch failed:', e.message);
         }
@@ -121,7 +121,7 @@ router.get('/:patientId', async (req, res) => {
             if (err) return res.status(err.status).json({ success: false, message: err.message });
 
             try {
-                credentials = await getUsableCredentials(req.params.patientId);
+                credentials = await getUsableCredentials(req.params.patientId, 'patient');
             } catch (e) {
                 console.error('[PATIENTS] Credential fetch failed:', e.message);
             }

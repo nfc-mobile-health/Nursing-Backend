@@ -3,6 +3,28 @@ const router = express.Router();
 const Credential = require('../models/Credential');
 const { getCaCertPem } = require('../services/credentialService');
 const { forceIssue } = require('../services/credentialStore');
+const Nurse = require('../models/Nurse');
+const Patient = require('../models/Patient');
+const { checkPin } = require('../services/pinAuth');
+
+// Find the registered account behind ownerId and check its PIN (x-pin header).
+// The stored credential's role wins over the body's, so one role can't act on the other's key.
+// Returns the role, or null after sending the error response.
+async function authOwner(req, res) {
+    const fail = (status, message) => { res.status(status).json({ success: false, message }); return null; };
+    const { ownerId } = req.body;
+    if (!ownerId) return fail(400, 'ownerId is required');
+
+    const role = (await Credential.findOne({ ownerId }))?.role || req.body.role;
+    const Model = role === 'nurse' ? Nurse : role === 'patient' ? Patient : null;
+    if (!Model) return fail(400, "role ('nurse'|'patient') is required");
+
+    const owner = await Model.findOne({ [`${role}Id`]: ownerId });
+    if (!owner) return fail(404, 'Account not found');
+
+    const err = await checkPin(owner, req.headers['x-pin']);
+    return err ? fail(err.status, err.message) : role;
+}
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -55,11 +77,11 @@ router.get('/:ownerId', async (req, res) => {
     }
 });
 
-// Revoke a credential (lost-device flow).
+// Revoke a credential (lost-device flow). Needs the owner's PIN.
 router.post('/revoke', async (req, res) => {
     try {
         const { ownerId, reason } = req.body;
-        if (!ownerId) return res.status(400).json({ success: false, message: 'ownerId is required' });
+        if (!(await authOwner(req, res))) return;
 
         const cred = await Credential.findOneAndUpdate(
             { ownerId },
@@ -75,21 +97,13 @@ router.post('/revoke', async (req, res) => {
     }
 });
 
-// Rotate — force a fresh keypair + cert, return the new private key ONCE.
-// Used when a device lost its key (re-register alone won't regenerate).
+// Rotate — force a fresh keypair + cert. Needs the owner's PIN.
+// Used when a key may be compromised (re-register returns the existing key).
 router.post('/rotate', async (req, res) => {
     try {
         const { ownerId } = req.body;
-        let { role } = req.body;
-        if (!ownerId) return res.status(400).json({ success: false, message: 'ownerId is required' });
-
-        if (!role) {
-            const existing = await Credential.findOne({ ownerId });
-            role = existing?.role;
-        }
-        if (!['nurse', 'patient'].includes(role)) {
-            return res.status(400).json({ success: false, message: "role ('nurse'|'patient') is required" });
-        }
+        const role = await authOwner(req, res);
+        if (!role) return;
 
         const credentials = await forceIssue(ownerId, role);
         console.log(`[CREDENTIALS] Rotated: ${ownerId} (${role})`);

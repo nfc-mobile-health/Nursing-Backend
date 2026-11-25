@@ -71,7 +71,7 @@ router.post('/login', async (req, res) => {
         // Credentials returned for authorized nurse session
         let credentials = null;
         try {
-            credentials = await getUsableCredentials(nurseId);
+            credentials = await getUsableCredentials(nurseId, 'nurse');
         } catch (e) {
             console.error('[NURSES] Credential fetch failed:', e.message);
         }
@@ -100,7 +100,7 @@ router.get('/:nurseId', async (req, res) => {
         // Best-effort: a credential lookup hiccup must not block login.
         let credentials = null;
         try {
-            credentials = await getUsableCredentials(req.params.nurseId);
+            credentials = await getUsableCredentials(req.params.nurseId, 'nurse');
         } catch (e) {
             console.error('[NURSES] Credential fetch failed:', e.message);
         }

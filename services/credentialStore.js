@@ -30,6 +30,8 @@ async function forceIssue(ownerId, role) {
  */
 async function issueOrReuse(ownerId, role) {
     const existing = await Credential.findOne({ ownerId });
+    // ownerId is unique across roles: a patient registering a nurse's ID must not get the nurse's key.
+    if (existing && existing.role !== role) throw new Error(`ID ${ownerId} is already used by a ${existing.role}`);
     if (existing && existing.isValid()) {
         return { reused: true, credentials: toDeviceCredentials(existing) };
     }
@@ -54,8 +56,8 @@ function toDeviceCredentials(cred) {
  * Returns the device-facing credentials (incl. private key), or null if there is
  * no credential or it is revoked/expired.
  */
-async function getUsableCredentials(ownerId) {
-    const cred = await Credential.findOne({ ownerId });
+async function getUsableCredentials(ownerId, role) {
+    const cred = await Credential.findOne({ ownerId, role });
     if (!cred || !cred.isValid()) return null;
     return toDeviceCredentials(cred);
 }
