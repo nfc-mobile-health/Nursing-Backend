@@ -8,8 +8,8 @@ const Credential = require('../models/Credential');
 const { issueCredential, getCaCertPem } = require('./credentialService');
 
 /**
- * Force a brand-new keypair + cert and persist the PUBLIC part (upsert).
- * Returns the full credentials incl. the private key (returned to device once).
+ * Force a brand-new keypair + cert and store it, private key included (upsert).
+ * Returns the full device credentials. Used by /rotate.
  */
 async function forceIssue(ownerId, role) {
     const { store, credentials } = issueCredential(ownerId, role);

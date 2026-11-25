@@ -9,7 +9,8 @@
  *        - public  key -> SPKI   DER -> base64   (Java X509EncodedKeySpec)
  *   4. Build + CA-sign an X.509 certificate (SHA-256, 1-year validity).
  *
- * The private key is returned to the caller ONCE and is NEVER persisted here.
+ * This file does no storage; credentialStore saves the result, private key included,
+ * so a wiped device can re-provision its exact keypair at PIN login.
  *
  * Design ref: CREDENTIALS_AND_STORAGE_PLAN.md §3.3, CREDENTIALS_DESIGN.md Step 3/3a.
  */
@@ -155,7 +156,7 @@ function issueCredential(ownerId, role) {
             issuedAt: now,
             expiresAt: expiry
         },
-        // -> device response (private key included, ONCE)
+        // -> device response (private key included)
         credentials: {
             privateKey: privateKeyB64,
             publicKey: publicKeyB64,

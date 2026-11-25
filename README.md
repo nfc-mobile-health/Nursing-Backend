@@ -1,11 +1,10 @@
 # Nursing-Backend
 
-Node.js/Express REST API. Handles nurse/patient registration, structured nursing visit records, and certificate metadata storage. MongoDB on Atlas. Deployed on Render.com.
+Node.js/Express REST API on Render, with MongoDB Atlas. It registers nurses and patients with a PIN, issues each account an RSA key pair and a certificate signed by its own CA, and stores nursing visit records.
 
 ## Prerequisites
 
 - Node.js 18+
-- npm
 - MongoDB Atlas free cluster (or local MongoDB)
 
 ## Setup
@@ -13,258 +12,176 @@ Node.js/Express REST API. Handles nurse/patient registration, structured nursing
 ```bash
 cd Nursing-Backend
 npm install
+cp .env.example .env     # set MONGODB_URI; see the file for the CA variables
+npm run generate-ca      # local dev only: creates ca/ (gitignored)
 
-# Create the .env file
-cp .env.example .env    # if it exists, otherwise create manually:
+npm start                # or: npm run dev (nodemon)
+curl http://localhost:3000/health
 ```
 
-Create a file named `.env` in `Nursing-Backend/`:
-```
-MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/nursing_reports
-PORT=3000
-```
+**MongoDB URI:** in Atlas, create a free cluster, then **Connect → Drivers** and copy the connection string. Under **Network Access**, allow `0.0.0.0/0` so Render can connect.
 
-**Getting your MongoDB URI:**
-1. Go to [mongodb.com/atlas](https://www.mongodb.com/atlas) → create a free cluster
-2. Click **Connect** → **Drivers** → copy the connection string
-3. Replace `<password>` with your database user's password
-4. In **Network Access**, add `0.0.0.0/0` to allow connections from any IP
+## Tests
 
 ```bash
-# Start server
-npm start           # node server.js — for production
-npm run dev         # nodemon — auto-restarts on file changes (development)
-
-# Verify it's working
-curl http://localhost:3000/health
-# → {"status":"OK","timestamp":"..."}
+npm run test:pin      # PIN hashing and lockout, against an in-memory MongoDB
+npm run test:routes   # boots server.js against an in-memory MongoDB with a throwaway CA
+npm run test:creds    # key/cert formats match Android (needs a CA: ca/ or CA_* env vars)
 ```
 
-## Project Structure
+The first run downloads a MongoDB binary (about 120 MB) for `mongodb-memory-server`.
+
+## Project structure
 
 ```
-Nursing-Backend/
-├── server.js              Entry point — DB connection, route mounting, legacy /api/reports
-├── models/
-│   ├── Nurse.js           Mongoose schema for nurses
-│   ├── Patient.js         Mongoose schema for patients (includes details[] array)
-│   ├── Record.js          Mongoose schema for structured visit records
-│   ├── Detail.js          Lightweight visit summary embedded in Patient.details[]
-│   └── Certificate.js     Patient device cert registry (no private keys stored)
-├── routes/
-│   ├── nurses.js          POST /api/nurses/register, GET /api/nurses/:nurseId
-│   ├── patients.js        POST /api/patients/register, GET /api/patients/:patientId
-│   ├── records.js         POST /api/records, GET /api/records/:patientId[/latest]
-│   └── certificates.js    POST /api/certificates, GET /api/certificates/:patientId
-├── package.json
-└── .env                   Not committed — contains MONGODB_URI
+server.js                 Entry point: DB connection, body checks, routes, JSON error handler
+models/
+  Nurse.js, Patient.js    Accounts: scrypt PIN hash and lockout state (never returned in JSON)
+  Record.js               Visit records; one per patient + nurse + date + time
+  Credential.js           Each account's key pair and certificate, private key included
+routes/
+  nurses.js, patients.js  Register, login, profile
+  records.js              Upload and read visits
+  credentials.js          CA certificate, public credential, verify, rotate, revoke
+services/
+  pinAuth.js              The only PIN check (checkPin) and read access (authorizeRead)
+  credentialService.js    Key and certificate generation (node-forge)
+  credentialStore.js      Issue or reuse credentials in MongoDB
+scripts/
+  generateCA.js           One-time CA creation for local dev
+  migrateAccountsWithPin.js  Report, hash plain-text PINs, or reset one account's PIN
+  test*.js                See Tests
 ```
 
-## API Reference
+## Authentication
+
+Every route that returns personal data or a private key needs a PIN.
+
+| Caller | How |
+| --- | --- |
+| Nurse or patient, POST body | `"pin"` field in the JSON body (register, login) |
+| Nurse or patient, any other route | `x-pin` header. The PIN is never accepted in the URL, because URLs end up in logs |
+| Nurse reading a patient's data | `x-nurse-id` and `x-pin` headers (the nurse's own PIN) |
+
+- **Wrong PIN:** 401. After 5 misses in a row the account is locked for 15 minutes (429), even for the right PIN.
+- **Account without a PIN** (created before PINs existed): 403. An administrator sets one with `migrateAccountsWithPin.js --reset`.
+- **Private keys** are returned only to the account's owner: on register, login, `GET` with their own PIN, and rotate. A nurse reading a patient never gets the patient's key.
+- **Body fields** must be plain values (string, number, boolean or null). Objects and arrays get 400.
+- **Errors** are `{ "success": false, "message": "..." }`. A 500 always says `"Server error"`; the details are in the server log.
+
+Any registered nurse can read any patient. There are no care assignments yet.
+
+## API reference
 
 ### Nurses
 
-**Register a nurse** — idempotent (re-registering returns existing record)
 ```
 POST /api/nurses/register
-Content-Type: application/json
-
-{
-  "nurseId":     "NURSE_001",       // required, must be unique
-  "name":        "Jane Doe",        // required
-  "age":         32,                // optional
-  "gender":      "Female",          // optional
-  "pointOfCare": "hospital",        // required — enum: homecare | first_responder | ambulance | hospital
-  "contactNo":   "9876543210"       // optional
-}
-
-→ { "success": true, "message": "Nurse registered", "nurse": { ... } }
+{ "nurseId": "N101", "name": "Jane Doe", "pointOfCare": "hospital", "pin": "4829",
+  "age": 32, "gender": "Female", "contactNo": "9876543210" }
 ```
+- Required: `nurseId`, `name`, `pointOfCare` (`homecare` | `first_responder` | `ambulance` | `hospital`), `pin` (at least 4 characters).
+- New ID: 201 with `nurse` and `credentials`.
+- Existing ID: needs the account's PIN. 200 with the same stored credentials, so a wiped device can re-provision.
+- `credentials` is `{ privateKey, publicKey, certificate, caCertificate }` (base64 PKCS#8, base64 SPKI, PEM, PEM), or `null` with a `credentialError` string if issuing failed.
 
-**Get nurse by ID**
 ```
-GET /api/nurses/:nurseId
-
-→ { "success": true, "nurse": { "nurseId": "NURSE_001", "name": "Jane Doe", ... } }
+POST /api/nurses/login        { "nurseId": "N101", "pin": "4829" }
+GET  /api/nurses/:nurseId     x-pin: 4829
 ```
+Both return `{ nurse, credentials }`.
 
 ### Patients
 
-**Register a patient** — idempotent
 ```
 POST /api/patients/register
-Content-Type: application/json
-
-{
-  "patientId": "1712490000000",   // required — timestamp string generated on device
-  "name":      "John Doe",        // required
-  "age":       45,                // optional
-  "gender":    "Male",            // optional
-  "bloodType": "O+",              // optional
-  "contactNo": "9123456789"       // optional
-}
-
-→ { "success": true, "message": "Patient registered", "patient": { ... } }
+{ "patientId": "AV-2041", "name": "John Doe", "pin": "1357",
+  "age": 45, "gender": "Male", "bloodType": "O+", "contactNo": "9123456789",
+  "sugar": "...", "height": "...", "weight": "...", "oxygenLevel": "..." }
 ```
+Same rules as nurse registration. Required: `patientId`, `name`, `pin`.
 
-**Get patient with visit history**
 ```
-GET /api/patients/:patientId
+POST /api/patients/login           { "patientId": "AV-2041", "pin": "1357" }
+GET  /api/patients/:patientId      x-pin: 1357                      (the patient)
+GET  /api/patients/:patientId      x-nurse-id: N101, x-pin: 4829    (a nurse)
+```
+- Returns `{ patient, credentials }`. `credentials` is always `null` for a nurse.
+- `patient.details` is the visit history, newest visit first: `{ _id, patientId, nurseId, date, time, bp, hr, temp, oxygenLevel, createdAt }`. `_id` is the record's ID.
 
-→ {
-    "success": true,
-    "patient": {
-      "patientId": "1712490000000",
-      "name": "John Doe",
-      "details": [                      ← populated Detail documents, newest first
-        {
-          "nurseId": "NURSE_001",
-          "bp": "120/80",
-          "hr": 72,
-          "temp": 98.6,
-          "recordId": "..."             ← ref to full Record document
-        }
-      ],
-      "certId": null
-    }
-  }
-```
+An ID used by a nurse can't also get credentials as a patient, and the other way round.
 
 ### Records
 
-**Submit a structured nursing visit record**  
-Called by `SyncRepository.syncLatestRecord()` in the Aggregator after parsing the received `.txt` file.  
-Automatically creates a `Detail` summary and appends it to `Patient.details[]`.
-
 ```
 POST /api/records
-Content-Type: application/json
-
-{
-  "patientId": "1712490000000",   // required
-  "nurseId":   "NURSE_001",       // required
-  "date":      "2026-04-07",      // required — yyyy-MM-dd
-  "time":      "14:30",           // optional — HH:mm
-  "bp":        "120/80",          // optional — blood pressure
-  "hr":        72,                // optional — heart rate (bpm)
-  "rr":        16,                // optional — respiratory rate (breaths/min)
-  "temp":      98.6,              // optional — body temperature (°F)
-  "obs":       "Patient stable",  // optional — observations/description
-  "med":       "Paracetamol 500mg" // optional — medication
-}
-
-→ { "success": true, "message": "Record saved", "recordId": "..." }
+x-pin: 4829                                   (the uploading nurse's PIN)
+{ "patientId": "AV-2041", "nurseId": "N101", "date": "2026-11-25", "time": "14:30",
+  "bp": "120/80", "hr": 72, "rr": 16, "temp": 37.0, "oxygenLevel": 98,
+  "obs": "Patient stable", "med": "Paracetamol 500mg" }
 ```
+- Required: `patientId`, `nurseId` (a registered nurse), `date` (`yyyy-MM-dd`), `time` (`HH:mm`).
+- `date` and `time` are the visit time, not the upload time.
+- `hr`, `rr`, `temp` and `oxygenLevel` are numbers. `spo2` is accepted as an alias of `oxygenLevel`.
+- New visit: 201 with `recordId`.
+- **Same patient, nurse, date and time again:** 200 `"Record already stored"` with the original `recordId`. Retrying after a timeout is safe.
+- Invalid fields: 400 naming them.
 
-**Get all records for a patient** (newest first)
 ```
-GET /api/records/:patientId
-
-→ { "success": true, "count": 2, "records": [ { ... }, { ... } ] }
-```
-
-**Get latest record for a patient**
-```
+GET /api/records/:patientId            patient or nurse headers, as for GET /api/patients
 GET /api/records/:patientId/latest
-
-→ { "success": true, "record": { "bp": "120/80", "hr": 72, ... } }
 ```
+Sorted by visit date and time, newest first, so a late offline upload doesn't show up as "latest".
 
-### Certificates
+### Credentials
 
-Stores certificate metadata only. Private keys are **never** sent here — they stay on the device.  
-`certId` is the serial number issued by `tca-server`.
+| Route | Auth | Returns |
+| --- | --- | --- |
+| `GET /api/credentials/ca` | none | The CA certificate (PEM) |
+| `GET /api/credentials/:ownerId` | none | Public key, certificate, serial, dates, revoked flag. Never the private key |
+| `GET /api/credentials/verify/:ownerId` | none | `{ valid, role }` or `{ valid: false, reason }` |
+| `POST /api/credentials/rotate` | owner's `x-pin` | New key pair and certificate. Body `{ ownerId, role? }` |
+| `POST /api/credentials/revoke` | owner's `x-pin` | Marks the credential revoked. Body `{ ownerId, role?, reason? }` |
 
-```
-POST /api/certificates
-Content-Type: application/json
+`role` (`nurse` or `patient`) is needed only when the account has no credential yet. Otherwise the stored role is used.
 
-{
-  "certId":    "abc123serial",     // required — from TCA server
-  "patientId": "1712490000000",    // required
-  "pubKey":    "<base64 DER>",     // required — device's RSA public key
-  "issuedAt":  "2026-04-07T00:00:00Z",
-  "expiresAt": "2027-04-07T00:00:00Z"
-}
+### Health
 
-→ { "success": true, "certificate": { ... } }
-```
-
-```
-GET /api/certificates/:patientId
-
-→ { "success": true, "certificate": { "certId": "...", "pubKey": "...", "isRevoked": false } }
-```
-
-### Legacy
-
-**Raw file sync** — kept for backward compatibility with older Aggregator builds
-```
-POST /api/reports
-Content-Type: application/json
-
-{
-  "deviceId":   "android_id",
-  "date":       "2026-04-07",
-  "fileName":   "medical_data_John_Doe.txt",
-  "content":    "<full file text as string>",
-  "receivedAt": "2026-04-07T14:30:00Z"
-}
-```
-
-### Health Check
 ```
 GET /health → { "status": "OK", "timestamp": "..." }
 ```
 
-## MongoDB Schemas
-
-```
-Nurse:        nurseId (unique), name, age, gender, pointOfCare, contactNo, timestamps
-Patient:      patientId (unique), name, age, gender, bloodType, contactNo, details[], certId, timestamps
-Record:       patientId, nurseId, date, time, bp, hr, rr, temp, obs, med, timestamps
-Detail:       patientId, nurseId, bp, hr, temp, recordId (→ Record), timestamps
-Certificate:  certId (unique), patientId, pubKey, issuedAt, expiresAt, isRevoked, timestamps
-```
-
-## Testing the API
-
-```bash
-# Register nurse
-curl -X POST http://localhost:3000/api/nurses/register \
-  -H "Content-Type: application/json" \
-  -d '{"nurseId":"NURSE_001","name":"Jane Doe","pointOfCare":"hospital"}'
-
-# Register patient
-curl -X POST http://localhost:3000/api/patients/register \
-  -H "Content-Type: application/json" \
-  -d '{"patientId":"1712490000000","name":"John Doe","age":45,"gender":"Male","bloodType":"O+"}'
-
-# Submit record
-curl -X POST http://localhost:3000/api/records \
-  -H "Content-Type: application/json" \
-  -d '{"patientId":"1712490000000","nurseId":"NURSE_001","date":"2026-04-07","bp":"120/80","hr":72,"rr":16,"temp":98.6}'
-
-# Get patient with visit history
-curl http://localhost:3000/api/patients/1712490000000
-```
-
-## Deployment (Render.com)
+## Deployment (Render)
 
 Production URL: `https://nursing-backend-vp5o.onrender.com`
 
-**Render settings:**
-- Build command: `npm install`
-- Start command: `node server.js`
-- Environment variable: add `MONGODB_URI` in Render's dashboard
+- Build command `npm install`, start command `node server.js`.
+- Environment: `MONGODB_URI`, and the CA as `CA_PRIVATE_KEY_PEM` / `CA_CERT_PEM` (see `.env.example`). Render's disk is wiped on deploy, so `ca/` can't be used there.
+- **Free tier:** the instance sleeps after about 15 minutes, and the first request then takes 30 to 60 seconds. Clients should retry; record uploads and registration are safe to repeat.
 
-**Free tier note:** Render spins down inactive instances after ~15 minutes. The first request after inactivity takes 30–60 seconds (cold start). The Aggregator's `SyncCloudActivity` detects this as `WAKING_UP` status and tells the user to wait.
+### One-time upgrade steps (from the plain-text PIN version)
 
-## Common Issues
+Run these against production in this order:
+
+1. `node scripts/migrateAccountsWithPin.js --hash-plaintext`, **before** deploying. The old code already accepts hashed PINs, so logins keep working.
+2. Check for duplicate visits, because the unique index won't build if any exist:
+   ```js
+   db.records.aggregate([
+     { $group: { _id: { p: "$patientId", n: "$nurseId", d: "$date", t: "$time" }, c: { $sum: 1 } } },
+     { $match: { c: { $gt: 1 } } }
+   ])
+   ```
+   Delete the extra copies if it returns any.
+3. Deploy.
+4. Reset accounts that still have no PIN: `node scripts/migrateAccountsWithPin.js --reset=<id> --role=nurse|patient --pin=<pin>`. Running the script with no flags lists the counts.
+5. Optional cleanup: `db.details.drop()`, `db.reports.drop()`, and `db.patients.updateMany({}, { $unset: { details: 1, certId: 1 } })`.
+
+## Common issues
 
 | Error | Cause | Fix |
-|-------|-------|-----|
-| `MongoServerError: Authentication failed` | Wrong credentials in `MONGODB_URI` | Check username/password in Atlas → Database Access |
-| `ECONNREFUSED` | Server not running | Run `node server.js` |
-| `Network timeout` from Aggregator | Render cold start | Wait 60s, Aggregator will show "Server is starting up" |
-| Duplicate records on re-sync | Re-uploading same file | Expected for now — deduplication not yet implemented |
+| --- | --- | --- |
+| `MongoServerError: Authentication failed` | Wrong credentials in `MONGODB_URI` | Check the user in Atlas → Database Access |
+| `CA not found` at boot | No `ca/` and no `CA_*` env vars | `npm run generate-ca` locally, or set the env vars on Render |
+| 403 "No PIN set" | Account from before PINs | `migrateAccountsWithPin.js --reset` |
+| 429 "Too many wrong PINs" | 5 wrong PINs in a row | Wait 15 minutes, or `--reset` |
+| Request times out | Render cold start | Retry after 60 seconds |

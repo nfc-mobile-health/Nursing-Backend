@@ -4,6 +4,8 @@ This is the reviewer/tester companion for the server-side credential generation 
 
 Design source: `../CREDENTIALS_AND_STORAGE_PLAN.md` (Part A) and `CREDENTIALS_DESIGN.md`.
 
+> **Updated 2026-11-25.** Since Phase 1 the design changed: the private key **is** stored in MongoDB (`Credential.privKeyB64`) and returned to the account's owner on register, login and rotate, all behind the PIN. §2 and §4 below describe the current behaviour; §1 and §5 are the Phase 1 record. The API contract is in `README.md`.
+
 ---
 
 ## 1. What changed
@@ -14,7 +16,7 @@ Design source: `../CREDENTIALS_AND_STORAGE_PLAN.md` (Part A) and `CREDENTIALS_DE
 | `scripts/generateCA.js` | **NEW** — one-time CA bootstrap (RSA-2048 self-signed, 10-yr, `HealthSecure-CA`) |
 | `services/credentialService.js` | **NEW** — pure crypto: keygen + export (PKCS#8/SPKI base64-DER) + CA-sign X.509; loads CA from env or `ca/` |
 | `services/credentialStore.js` | **NEW** — DB-aware `issueOrReuse` / `forceIssue` (idempotency policy) |
-| `models/Credential.js` | **NEW** — Mongo schema, **public material only** (no private key field) |
+| `models/Credential.js` | **NEW** — Mongo schema, public material only in Phase 1 (`privKeyB64` was added later) |
 | `routes/credentials.js` | **NEW** — `GET /ca`, `GET /verify/:ownerId`, `GET /:ownerId`, `POST /revoke`, `POST /rotate` |
 | `routes/nurses.js` | issue-or-reuse credential on register; response gains `credentials` |
 | `routes/patients.js` | issue-or-reuse credential on register; response gains `credentials` |
@@ -30,8 +32,8 @@ Design source: `../CREDENTIALS_AND_STORAGE_PLAN.md` (Part A) and `CREDENTIALS_DE
 
 ## 2. Key design guarantees (what reviewers should confirm)
 
-1. **The private key is never stored.** `Credential.js` has no private field; the DB check in §4 confirms the persisted doc. The private key appears **only** in the register/rotate HTTP response, once.
-2. **Idempotent registration.** Re-registering an existing owner returns **public material only** — no new keypair, no private key. Only `POST /api/credentials/rotate` regenerates.
+1. **The private key is stored, and only its owner gets it.** `Credential.privKeyB64` lets a wiped device re-fetch its exact keypair. It is returned only with the owner's PIN (register, login, `GET` with `x-pin`, rotate), never to a nurse reading a patient, and never by `GET /api/credentials/:ownerId`. `npm run test:routes` checks this.
+2. **Idempotent registration.** Re-registering an existing owner needs their PIN and returns the **same** stored credential. Only `POST /api/credentials/rotate` (also PIN-protected) regenerates.
 3. **Android wire-format.** Keys are **base64-DER**: private = PKCS#8, public = SPKI. Certificate is PEM. This matches `CryptoUtils.kt` (`PKCS8EncodedKeySpec` / `X509EncodedKeySpec` / cert factory). Proven by the interop test.
 4. **CA is the crown jewel.** `ca/` is gitignored; in production the CA is injected via env vars (`CA_PRIVATE_KEY_PEM`/`CA_CERT_PEM` or `*_B64`), never committed.
 5. **Registration is resilient.** If the CA is missing, user registration still succeeds; the response carries `credentials: null` + a `credentialError` string instead of failing.
@@ -74,17 +76,17 @@ Boot log should show `🔐 CA loaded — credential issuance enabled.` and `✅ 
 Assuming the server is on `http://localhost:3000`:
 
 ```bash
-# 1. Register a nurse — first time returns the FULL credential set (incl. privateKey)
+# 1. Register a nurse — returns the full credential set (incl. privateKey)
 curl -s -X POST localhost:3000/api/nurses/register \
   -H 'content-type: application/json' \
-  -d '{"nurseId":"nurse42","name":"Alice","pointOfCare":"hospital"}'
-#   => { success, nurse, credentials:{ privateKey, publicKey, certificate, caCertificate } }
+  -d '{"nurseId":"nurse42","name":"Alice","pointOfCare":"hospital","pin":"4829"}'
+#   => 201 { success, nurse, credentials:{ privateKey, publicKey, certificate, caCertificate } }
 
-# 2. Register the SAME nurse again — idempotent, NO privateKey
+# 2. Register the SAME nurse again — needs the PIN, returns the SAME credentials
 curl -s -X POST localhost:3000/api/nurses/register \
   -H 'content-type: application/json' \
-  -d '{"nurseId":"nurse42","name":"Alice","pointOfCare":"hospital"}'
-#   => credentials has publicKey/certificate/caCertificate but NO privateKey
+  -d '{"nurseId":"nurse42","name":"Alice","pointOfCare":"hospital","pin":"4829"}'
+#   => 200, same privateKey. Without "pin": 400. Wrong pin: 401.
 
 # 3. Public material (never private)
 curl -s localhost:3000/api/credentials/nurse42
@@ -95,31 +97,31 @@ curl -s localhost:3000/api/credentials/verify/nurse42        # => { valid:true, 
 # 5. CA certificate (device trust anchor)
 curl -s localhost:3000/api/credentials/ca                     # => { caCertificate:"-----BEGIN CERTIFICATE-----..." }
 
-# 6. Rotate (lost-key flow) — returns a NEW privateKey
+# 6. Rotate — owner's PIN required, returns a NEW privateKey
 curl -s -X POST localhost:3000/api/credentials/rotate \
-  -H 'content-type: application/json' -d '{"ownerId":"nurse42"}'
+  -H 'content-type: application/json' -H 'x-pin: 4829' -d '{"ownerId":"nurse42"}'
 
-# 7. Revoke, then verify shows invalid
+# 7. Revoke (owner's PIN required), then verify shows invalid
 curl -s -X POST localhost:3000/api/credentials/revoke \
-  -H 'content-type: application/json' -d '{"ownerId":"nurse42","reason":"lost device"}'
+  -H 'content-type: application/json' -H 'x-pin: 4829' -d '{"ownerId":"nurse42","reason":"lost device"}'
 curl -s localhost:3000/api/credentials/verify/nurse42        # => { valid:false, reason:"Revoked" }
 
 # 8. Patient path (role becomes "patient" in the cert)
 curl -s -X POST localhost:3000/api/patients/register \
-  -H 'content-type: application/json' -d '{"patientId":"p001","name":"Bob"}'
+  -H 'content-type: application/json' -d '{"patientId":"p001","name":"Bob","pin":"1357"}'
 ```
 
-### Confirm no private key in Mongo
+### What Mongo holds
 ```bash
-# via mongosh (adjust db name)
 mongosh "$MONGODB_URI" --eval 'db.credentials.findOne({ownerId:"nurse42"})'
-# The document must contain pubKeyB64, certPem, serialNumber, issuedAt, expiresAt,
-# isRevoked, role — and NO private key of any kind.
+# ownerId, role, pubKeyB64, privKeyB64, certPem, serialNumber, issuedAt, expiresAt, isRevoked, revokedAt
 ```
 
 ---
 
-## 5. Verification already performed (2026-07-02)
+## 5. Verification already performed (2026-07-02, Phase 1)
+
+> Historical. The "no private key" results below describe Phase 1; keys are stored now (see the note at the top).
 
 Run locally against a throwaway Mongo, all green:
 
