@@ -18,8 +18,15 @@ if (!isCaAvailable()) {
 }
 
 app.use(cors());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.json());
+// Body fields go straight into Mongo filters, so refuse objects/arrays such as {"$gt": ""}.
+// shortcut: top-level values must be plain; allow-list a field here if one ever needs to be a list.
+app.use((req, res, next) => {
+    if (Object.values(req.body || {}).some(v => v !== null && typeof v === 'object')) {
+        return res.status(400).json({ success: false, message: 'Body fields must be plain values' });
+    }
+    next();
+});
 
 // MongoDB connection
 mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/nursing_reports')
@@ -29,49 +36,20 @@ mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/nursing_r
         process.exit(1);
     });
 
-// --- New routes ---
 app.use('/api/nurses',       require('./routes/nurses'));
 app.use('/api/patients',     require('./routes/patients'));
 app.use('/api/records',      require('./routes/records'));
 app.use('/api/credentials',  require('./routes/credentials'));
 
-// --- Legacy /api/reports — kept for Aggregator backward compatibility ---
-// The Aggregator's SyncRepository.kt posts raw text file content here.
-// Do not remove until the Android app is updated to use /api/records.
-const reportSchema = new mongoose.Schema({
-    deviceId:   { type: String, required: true },
-    date:       { type: String, required: true },
-    fileName:   { type: String, required: true },
-    content:    { type: String, required: true },
-    receivedAt: { type: String }
-}, { timestamps: true });
-
-const Report = mongoose.model('Report', reportSchema);
-
-app.post('/api/reports', async (req, res) => {
-    try {
-        const { deviceId, date, fileName, content, receivedAt } = req.body;
-
-        if (!deviceId || !date || !fileName || !content) {
-            return res.status(400).json({
-                success: false,
-                message: 'Missing required fields: deviceId, date, fileName, content'
-            });
-        }
-
-        const report = await new Report({ deviceId, date, fileName, content, receivedAt }).save();
-
-        res.json({ success: true, message: 'Report stored successfully', id: report._id.toString() });
-
-    } catch (err) {
-        console.error('Error saving report:', err);
-        res.status(500).json({ success: false, message: 'Internal server error' });
-    }
-});
-
 // Health check
 app.get('/health', (req, res) => {
     res.json({ status: 'OK', timestamp: new Date().toISOString() });
+});
+
+// Bad JSON / oversized bodies: short JSON reply instead of Express's HTML page (which includes a stack trace outside production).
+app.use((err, req, res, next) => {
+    if (!err.expose) console.error('[SERVER]', err);
+    res.status(err.status || 500).json({ success: false, message: err.expose ? err.message : 'Server error' });
 });
 
 app.listen(PORT, () => {
@@ -89,6 +67,5 @@ app.listen(PORT, () => {
     console.log(`  GET   /api/credentials/ca`);
     console.log(`  GET   /api/credentials/verify/:ownerId`);
     console.log(`  GET   /api/credentials/:ownerId`);
-    console.log(`  POST  /api/reports  (legacy)`);
     console.log(`  GET   /health`);
 });

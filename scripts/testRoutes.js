@@ -60,7 +60,7 @@ async function main() {
             headers: { 'content-type': 'application/json', ...headers },
             body: body && JSON.stringify(body)
         });
-        return { status: res.status, json: await res.json() };
+        return { status: res.status, json: await res.json().catch(() => ({})) }; // Express 404/413 pages are HTML
     };
     const key = r => r.json.credentials?.privateKey;
     await mongoose.connect(uri);
@@ -243,6 +243,34 @@ async function main() {
         r = await api('GET', '/api/nurses/N0', null, { 'x-pin': '1' });
         check('GET with short PIN -> 403, no key (finding 6)', r.status === 403 && !key(r));
         check('PIN still unset in DB', (await mongoose.connection.collection('nurses').findOne({ nurseId: 'N0' })).pin === null);
+
+        console.log('\nQuery operators in body IDs');
+        r = await api('POST', '/api/nurses/login', { nurseId: { $gt: '' }, pin: '4829' });
+        check('login with nurseId {$gt:""} -> 400, no account matched', r.status === 400 && !key(r));
+        r = await api('POST', '/api/patients/login', { patientId: { $ne: null }, pin: '1357' });
+        check('login with patientId {$ne:null} -> 400', r.status === 400 && !key(r));
+        r = await api('POST', '/api/records', { ...visit, nurseId: { $gt: '' }, time: '12:00' }, { 'x-pin': '4829' });
+        check('upload with nurseId {$gt:""} -> 400', r.status === 400);
+        r = await api('POST', '/api/credentials/rotate', { ownerId: { $gt: '' } }, { 'x-pin': '4829' });
+        check('rotate with ownerId {$gt:""} -> 400', r.status === 400 && !key(r));
+        r = await api('POST', '/api/nurses/login', { nurseId: ['N1'], pin: '4829' });
+        check('array ID -> 400', r.status === 400);
+
+        console.log('\nCleanup checks');
+        r = await api('POST', '/api/reports', { deviceId: 'd', date: 'x', fileName: 'f', content: 'c' });
+        check('legacy /api/reports is gone', r.status === 404);
+        const big = await fetch(`http://127.0.0.1:${port}/api/nurses/login`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ nurseId: 'N1', pin: 'x'.repeat(200 * 1024) })
+        });
+        check('200 kB body -> 413 JSON (default 100 kB limit)', big.status === 413 && (await big.json()).success === false);
+        const bad = await fetch(`http://127.0.0.1:${port}/api/nurses/login`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"nurseId":'
+        });
+        const badText = await bad.text();
+        check('malformed JSON -> 400 JSON, no stack trace', bad.status === 400 && !badText.includes('node_modules') && JSON.parse(badText).success === false);
+        const serials = await Credential.find({}, { serialNumber: 1 });
+        check('cert serials are 00 + 32 random hex', serials.length > 0 && serials.every(c => /^00[0-9a-f]{32}$/.test(c.serialNumber)));
 
         console.log('\nLockout');
         for (let i = 0; i < MAX_FAILS; i++) await api('POST', '/api/nurses/login', { nurseId: 'N1', pin: '0000' });

@@ -76,7 +76,7 @@ router.post('/register', async (req, res) => {
 
     } catch (err) {
         console.error('[PATIENTS] Register error:', err.message);
-        res.status(500).json({ success: false, message: 'Server error', detail: err.message });
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -114,7 +114,7 @@ router.post('/login', async (req, res) => {
         });
     } catch (err) {
         console.error('[PATIENTS] Login error:', err.message);
-        res.status(500).json({ success: false, message: 'Server error', detail: err.message });
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -140,7 +140,8 @@ router.get('/:patientId', async (req, res) => {
 
         res.json({ success: true, patient: await withHistory(patient), credentials });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[PATIENTS]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 

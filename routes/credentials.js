@@ -36,7 +36,8 @@ router.get('/ca', (req, res) => {
     try {
         res.json({ success: true, caCertificate: getCaCertPem() });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[CREDENTIALS]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -49,7 +50,8 @@ router.get('/verify/:ownerId', async (req, res) => {
         if (cred.expiresAt <= new Date()) return res.json({ success: true, valid: false, reason: 'Expired' });
         res.json({ success: true, valid: true, role: cred.role });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[CREDENTIALS]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -73,7 +75,8 @@ router.get('/:ownerId', async (req, res) => {
             }
         });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[CREDENTIALS]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -93,7 +96,8 @@ router.post('/revoke', async (req, res) => {
         console.log(`[CREDENTIALS] Revoked: ${ownerId} (${reason || 'no reason'})`);
         res.json({ success: true, message: `Credential revoked for ${ownerId}` });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[CREDENTIALS]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -110,7 +114,7 @@ router.post('/rotate', async (req, res) => {
         res.json({ success: true, message: 'Credential rotated', credentials });
     } catch (err) {
         console.error('[CREDENTIALS] Rotate error:', err.message);
-        res.status(500).json({ success: false, message: 'Server error', detail: err.message });
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 

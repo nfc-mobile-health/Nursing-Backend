@@ -38,7 +38,7 @@ router.post('/', async (req, res) => {
             return res.status(400).json({ success: false, message: `Invalid fields: ${Object.keys(err.errors).join(', ')}` });
         }
         console.error('[RECORDS] Post error:', err.message);
-        res.status(500).json({ success: false, message: 'Server error', detail: err.message });
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -50,7 +50,8 @@ router.get('/:patientId', async (req, res) => {
         const records = await Record.find({ patientId: req.params.patientId }).newestFirst();
         res.json({ success: true, count: records.length, records });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[RECORDS]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -63,7 +64,8 @@ router.get('/:patientId/latest', async (req, res) => {
         if (!record) return res.status(404).json({ success: false, message: 'No records found' });
         res.json({ success: true, record });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[RECORDS]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 

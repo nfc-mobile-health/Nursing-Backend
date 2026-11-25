@@ -55,7 +55,7 @@ router.post('/register', async (req, res) => {
 
     } catch (err) {
         console.error('[NURSES] Register error:', err.message);
-        res.status(500).json({ success: false, message: 'Server error', detail: err.message });
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -92,7 +92,7 @@ router.post('/login', async (req, res) => {
         });
     } catch (err) {
         console.error('[NURSES] Login error:', err.message);
-        res.status(500).json({ success: false, message: 'Server error', detail: err.message });
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 
@@ -115,7 +115,8 @@ router.get('/:nurseId', async (req, res) => {
 
         res.json({ success: true, nurse, credentials });
     } catch (err) {
-        res.status(500).json({ success: false, message: err.message });
+        console.error('[NURSES]', err.message);
+        res.status(500).json({ success: false, message: 'Server error' });
     }
 });
 

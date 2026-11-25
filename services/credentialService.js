@@ -13,6 +13,7 @@
  *
  * Design ref: CREDENTIALS_AND_STORAGE_PLAN.md §3.3, CREDENTIALS_DESIGN.md Step 3/3a.
  */
+const crypto = require('crypto');
 const forge = require('node-forge');
 const fs = require('fs');
 const path = require('path');
@@ -85,9 +86,9 @@ function getCaCertPem() {
 // Credential issuance
 // ---------------------------------------------------------------------------
 
-// Random, positive serial. Leading "00" keeps the ASN.1 integer positive.
+// 128 random bits (RFC 5280 wants unpredictable serials). Leading "00" keeps the ASN.1 integer positive.
 function generateSerial() {
-    return '00' + Date.now().toString(16) + Math.floor(Math.random() * 0xFFFFFF).toString(16);
+    return '00' + crypto.randomBytes(16).toString('hex');
 }
 
 /**
