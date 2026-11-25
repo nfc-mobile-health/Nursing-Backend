@@ -57,13 +57,24 @@ const patientSchema = new mongoose.Schema({
     pin: {
         type: String,
         default: null
+    },
+    // Lockout state for checkPin (services/pinAuth.js)
+    failedPins: {
+        type: Number,
+        default: 0
+    },
+    lockedUntil: {
+        type: Date,
+        default: null
     }
 }, { timestamps: true });
 
-// Ensure hashed PIN is never exposed in JSON responses
+// Never expose the PIN hash or lockout state in JSON responses
 patientSchema.set('toJSON', {
     transform: (doc, ret) => {
         delete ret.pin;
+        delete ret.failedPins;
+        delete ret.lockedUntil;
         return ret;
     }
 });

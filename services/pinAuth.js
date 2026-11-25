@@ -1,67 +1,66 @@
 const crypto = require('crypto');
 
-/**
- * Validates that a PIN is a string of at least 4 characters/digits.
- *
- * @param {any} pin
- * @returns {boolean}
- */
+const MAX_FAILS = 5;
+const LOCK_MS = 15 * 60 * 1000;
+const HASH_RE = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
+
+/** A PIN is a string of at least 4 characters after trimming. */
 function isValidPin(pin) {
     return typeof pin === 'string' && pin.trim().length >= 4;
 }
 
-/**
- * Stores the PIN as-is in plain text without hashing.
- *
- * @param {string} pin
- * @returns {string} Plaintext trimmed PIN
- */
+/** True if a stored value is in our 'salt:scrypt' form (as opposed to legacy plain text). */
+function isHashedPin(stored) {
+    return typeof stored === 'string' && HASH_RE.test(stored);
+}
+
+/** Returns 'salt:hash' (hex) using scrypt. */
 function hashPin(pin) {
     if (!isValidPin(pin)) {
         throw new Error('PIN must be a string of at least 4 digits/characters');
     }
-    return pin.trim();
+    const salt = crypto.randomBytes(16).toString('hex');
+    return `${salt}:${crypto.scryptSync(pin.trim(), salt, 64).toString('hex')}`;
+}
+
+/** Constant-time check of a candidate PIN against a stored 'salt:hash'. */
+function verifyPin(pin, stored) {
+    if (typeof pin !== 'string' || !isHashedPin(stored)) return false;
+    const [salt, hash] = stored.split(':');
+    const candidate = crypto.scryptSync(pin.trim(), salt, 64);
+    return crypto.timingSafeEqual(candidate, Buffer.from(hash, 'hex'));
 }
 
 /**
- * Verifies a candidate PIN against a stored PIN.
- * Compares directly as plain text. Also supports legacy 'salt:hash' scrypt format.
- *
- * @param {string} pin
- * @param {string} storedPin
- * @returns {boolean}
+ * The one PIN gate for every route. `account` is a Nurse or Patient document.
+ * Returns null when the PIN is right, else { status, message } for the response.
  */
-function verifyPin(pin, storedPin) {
-    if (!pin || !storedPin || typeof pin !== 'string' || typeof storedPin !== 'string') {
-        return false;
-    }
-    const cleanPin = pin.trim();
-    const cleanStored = storedPin.trim();
-
-    // Direct plain text comparison
-    if (cleanPin === cleanStored) {
-        return true;
+async function checkPin(account, pin) {
+    if (!pin) return { status: 401, message: 'PIN is required' };
+    if (!account.pin) {
+        return { status: 403, message: 'No PIN set for this account. Ask an administrator to reset it.' };
     }
 
-    // Backward compatibility with legacy 'salt:hash' format if already present in DB
-    const parts = cleanStored.split(':');
-    if (parts.length === 2) {
-        const [salt, originalHash] = parts;
-        try {
-            const candidateHash = crypto.scryptSync(cleanPin, salt, 64).toString('hex');
-            const origBuf = Buffer.from(originalHash, 'hex');
-            const candBuf = Buffer.from(candidateHash, 'hex');
-            if (origBuf.length === candBuf.length && crypto.timingSafeEqual(origBuf, candBuf)) {
-                return true;
-            }
-        } catch (_) {}
-    }
+    const Model = account.constructor;
+    const now = new Date();
+    // Count the attempt before checking it, so parallel guesses can't all slip under the limit.
+    const acct = await Model.findOneAndUpdate(
+        { _id: account._id, $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }] },
+        { $inc: { failedPins: 1 } },
+        { new: true }
+    );
+    const locked = { status: 429, message: 'Too many wrong PINs. Try again in 15 minutes.' };
+    if (!acct) return locked;
 
-    return false;
+    const tooMany = acct.failedPins > MAX_FAILS;
+    if (!tooMany && verifyPin(pin, acct.pin)) {
+        await Model.updateOne({ _id: acct._id }, { failedPins: 0, lockedUntil: null });
+        return null;
+    }
+    if (acct.failedPins >= MAX_FAILS) {
+        await Model.updateOne({ _id: acct._id }, { failedPins: 0, lockedUntil: new Date(Date.now() + LOCK_MS) });
+    }
+    return tooMany ? locked : { status: 401, message: 'Invalid PIN' };
 }
 
-module.exports = {
-    isValidPin,
-    hashPin,
-    verifyPin
-};
+module.exports = { isValidPin, isHashedPin, hashPin, verifyPin, checkPin, MAX_FAILS };
