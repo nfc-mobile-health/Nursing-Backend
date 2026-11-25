@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const Patient = require('../models/Patient');
 const { issueOrReuse, getUsableCredentials } = require('../services/credentialStore');
-const { hashPin, isValidPin, checkPin } = require('../services/pinAuth');
+const { hashPin, isValidPin, checkPin, authorizeRead } = require('../services/pinAuth');
 
 // Register a patient and issue their credential.
 // Idempotent: re-registering an existing patient needs their PIN and returns the
@@ -104,22 +104,19 @@ router.post('/login', async (req, res) => {
 });
 
 // Get patient profile with their full details history populated.
-// With the patient's PIN in the x-pin header, also returns their credentials (incl. private key).
-// Without a PIN, returns the profile only (locked down in a later stage).
+// Readable by the patient (x-pin) or any nurse (x-nurse-id + x-pin).
+// Credentials (incl. private key) are returned only to the patient themselves.
 router.get('/:patientId', async (req, res) => {
     try {
+        const auth = await authorizeRead(req, req.params.patientId);
+        if (auth.error) return res.status(auth.error.status).json({ success: false, message: auth.error.message });
+
         const patient = await Patient.findOne({ patientId: req.params.patientId })
             .populate({ path: 'details', options: { sort: { createdAt: -1 } } });
-
         if (!patient) return res.status(404).json({ success: false, message: 'Patient not found' });
 
-        const pin = req.headers['x-pin'];
         let credentials = null;
-
-        if (pin) {
-            const err = await checkPin(patient, pin);
-            if (err) return res.status(err.status).json({ success: false, message: err.message });
-
+        if (auth.role === 'patient') {
             try {
                 credentials = await getUsableCredentials(req.params.patientId, 'patient');
             } catch (e) {

@@ -1,4 +1,6 @@
 const crypto = require('crypto');
+const Nurse = require('../models/Nurse');
+const Patient = require('../models/Patient');
 
 const MAX_FAILS = 5;
 const LOCK_MS = 15 * 60 * 1000;
@@ -63,4 +65,19 @@ async function checkPin(account, pin) {
     return tooMany ? locked : { status: 401, message: 'Invalid PIN' };
 }
 
-module.exports = { isValidPin, isHashedPin, hashPin, verifyPin, checkPin, MAX_FAILS };
+/**
+ * Who may read a patient's data: the patient (x-pin), or a registered nurse (x-nurse-id + x-pin).
+ * Returns { error: { status, message } } or { role: 'patient' | 'nurse' }.
+ * shortcut: any nurse can read any patient; scope to care assignments once those exist.
+ */
+async function authorizeRead(req, patientId) {
+    const nurseId = req.headers['x-nurse-id'];
+    const account = nurseId ? await Nurse.findOne({ nurseId }) : await Patient.findOne({ patientId });
+    if (!account) {
+        return { error: nurseId ? { status: 401, message: 'Unknown nurse' } : { status: 404, message: 'Patient not found' } };
+    }
+    const error = await checkPin(account, req.headers['x-pin']);
+    return error ? { error } : { role: nurseId ? 'nurse' : 'patient' };
+}
+
+module.exports = { isValidPin, isHashedPin, hashPin, verifyPin, checkPin, authorizeRead, MAX_FAILS };

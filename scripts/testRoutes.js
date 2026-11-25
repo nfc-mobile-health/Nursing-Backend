@@ -142,6 +142,45 @@ async function main() {
         check("...and can't log in to the nurse's key", !key(r));
         check("nurse's credential untouched", (await Credential.findOne({ ownerId: 'N1' }))?.role === 'nurse');
 
+        console.log('\nRecords upload and reads');
+        const Record = require('../models/Record');
+        r = await api('POST', '/api/patients/register', { patientId: 'P2', name: 'p2', pin: '2468' });
+        const p2Key = key(r);
+        const visit = { patientId: 'P2', nurseId: 'N1', date: '2026-11-25', time: '10:00', bp: '120/80' };
+        const nurseAuth = { 'x-nurse-id': 'N1', 'x-pin': '4829' };
+        r = await api('POST', '/api/records', visit);
+        check('upload without PIN -> 401 (finding 4)', r.status === 401);
+        r = await api('POST', '/api/records', { ...visit, nurseId: 'NOBODY' }, { 'x-pin': '4829' });
+        check('upload as unknown nurse -> 401', r.status === 401);
+        r = await api('POST', '/api/records', visit, { 'x-pin': '0000' });
+        check('upload wrong PIN -> 401', r.status === 401);
+        check('nothing stored by rejected uploads', (await Record.countDocuments()) === 0);
+        r = await api('POST', '/api/records', visit, { 'x-pin': '4829' });
+        check('upload with nurse PIN -> 201', r.status === 201);
+
+        for (const url of ['/api/records/P2', '/api/records/P2/latest', '/api/patients/P2']) {
+            r = await api('GET', url);
+            check(`${url} without PIN -> 401 (finding 3)`, r.status === 401 && !r.json.records && !r.json.record && !r.json.patient);
+            r = await api('GET', url, null, { 'x-pin': '0000' });
+            check(`${url} wrong patient PIN -> 401`, r.status === 401);
+            r = await api('GET', url, null, { 'x-nurse-id': 'N1', 'x-pin': '2468' });
+            check(`${url} nurse ID with patient's PIN -> 401`, r.status === 401);
+            r = await api('GET', url, null, { 'x-nurse-id': 'GHOST', 'x-pin': '4829' });
+            check(`${url} unknown nurse -> 401`, r.status === 401);
+            r = await api('GET', url, null, { 'x-pin': '2468' });
+            check(`${url} patient PIN -> 200`, r.status === 200);
+            r = await api('GET', url, null, nurseAuth);
+            check(`${url} nurse PIN -> 200`, r.status === 200);
+        }
+        r = await api('GET', '/api/records/P2', null, nurseAuth);
+        check('nurse sees the uploaded visit', r.json.count === 1 && r.json.records[0].bp === '120/80');
+        r = await api('GET', '/api/patients/P2', null, nurseAuth);
+        check('nurse gets patient profile but NOT the private key', r.json.patient?.patientId === 'P2' && !key(r));
+        r = await api('GET', '/api/patients/P2', null, { 'x-pin': '2468' });
+        check('patient GET with own PIN -> own key', key(r) === p2Key);
+        r = await api('GET', '/api/records/UNREGISTERED', null, { 'x-pin': '1234' });
+        check('records of unregistered patient via patient PIN -> 404', r.status === 404);
+
         console.log('\nLegacy account without PIN');
         await mongoose.connection.collection('nurses').insertOne({ nurseId: 'N0', name: 'old', pointOfCare: 'hospital', pin: null });
         r = await api('POST', '/api/nurses/login', { nurseId: 'N0', pin: '1111' });

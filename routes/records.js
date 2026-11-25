@@ -3,9 +3,13 @@ const router = express.Router();
 const Record = require('../models/Record');
 const Detail = require('../models/Detail');
 const Patient = require('../models/Patient');
+const Nurse = require('../models/Nurse');
+const { checkPin, authorizeRead } = require('../services/pinAuth');
 
-// Submit a structured nursing visit record.
-// Called by the Aggregator after receiving a form from NursingDevice.
+const deny = (res, e) => res.status(e.status).json({ success: false, message: e.message });
+
+// Submit a structured nursing visit record. The uploading nurse proves who they are
+// with their PIN in the x-pin header.
 // Also creates a Detail summary and appends it to the Patient's details[].
 router.post('/', async (req, res) => {
     try {
@@ -15,6 +19,11 @@ router.post('/', async (req, res) => {
         if (!patientId || !nurseId || !date) {
             return res.status(400).json({ success: false, message: 'patientId, nurseId, and date are required' });
         }
+
+        const nurse = await Nurse.findOne({ nurseId });
+        if (!nurse) return deny(res, { status: 401, message: 'Unknown nurse' });
+        const err = await checkPin(nurse, req.headers['x-pin']);
+        if (err) return deny(res, err);
 
         // Create the full record.
         const record = await Record.create({
@@ -56,9 +65,11 @@ router.post('/', async (req, res) => {
     }
 });
 
-// Get all records for a patient, newest first.
+// Get all records for a patient, newest first. Patient or nurse PIN required.
 router.get('/:patientId', async (req, res) => {
     try {
+        const auth = await authorizeRead(req, req.params.patientId);
+        if (auth.error) return deny(res, auth.error);
         const records = await Record.find({ patientId: req.params.patientId }).sort({ createdAt: -1 });
         res.json({ success: true, count: records.length, records });
     } catch (err) {
@@ -66,9 +77,11 @@ router.get('/:patientId', async (req, res) => {
     }
 });
 
-// Get the most recent record for a patient.
+// Get the most recent record for a patient. Patient or nurse PIN required.
 router.get('/:patientId/latest', async (req, res) => {
     try {
+        const auth = await authorizeRead(req, req.params.patientId);
+        if (auth.error) return deny(res, auth.error);
         const record = await Record.findOne({ patientId: req.params.patientId }).sort({ createdAt: -1 });
         if (!record) return res.status(404).json({ success: false, message: 'No records found' });
         res.json({ success: true, record });
