@@ -28,24 +28,32 @@ router.post('/register', async (req, res) => {
         }
 
         let patient = await Patient.findOne({ patientId });
-        const created = !patient;
-        if (patient) {
+        let created = false;
+        if (!patient) {
+            try {
+                patient = await Patient.create({
+                    patientId,
+                    name,
+                    age,
+                    gender,
+                    bloodType,
+                    sugar,
+                    height,
+                    weight,
+                    oxygenLevel: resolvedOxygen,
+                    contactNo,
+                    pin: hashPin(pin)
+                });
+                created = true;
+            } catch (e) {
+                // A parallel retry created it first: handle this request as a re-register.
+                if (e.code !== 11000) throw e;
+                patient = await Patient.findOne({ patientId });
+            }
+        }
+        if (!created) {
             const err = await checkPin(patient, pin);
             if (err) return res.status(err.status).json({ success: false, message: err.message });
-        } else {
-            patient = await Patient.create({
-                patientId,
-                name,
-                age,
-                gender,
-                bloodType,
-                sugar,
-                height,
-                weight,
-                oxygenLevel: resolvedOxygen,
-                contactNo,
-                pin: hashPin(pin)
-            });
         }
 
         // Issue (or reuse) the credential. Best-effort: a CA hiccup must not block

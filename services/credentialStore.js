@@ -25,6 +25,8 @@ async function forceIssue(ownerId, role) {
  * Idempotent issuance used at registration.
  *   - VALID credential already exists -> return it (incl. the stored private key).
  *   - otherwise (missing / expired / revoked) -> generate a new one.
+ * Race-safe: when parallel calls (e.g. a client retrying during a cold start) both
+ * generate a key, the first write wins and every caller gets that stored key.
  *
  * @returns {{ reused: boolean, credentials: object }}
  */
@@ -35,7 +37,22 @@ async function issueOrReuse(ownerId, role) {
     if (existing && existing.isValid()) {
         return { reused: true, credentials: toDeviceCredentials(existing) };
     }
-    return { reused: false, credentials: await forceIssue(ownerId, role) };
+
+    const { store } = issueCredential(ownerId, role);
+    const fresh = { ownerId, role, ...store, isRevoked: false, revokedAt: null };
+    // Insert if absent, or replace only the expired/revoked one we read. If another call got
+    // there first, nothing matches (or the upsert collides) and we return its key instead.
+    let cred = null;
+    try {
+        cred = existing
+            ? await Credential.findOneAndUpdate({ ownerId, serialNumber: existing.serialNumber }, fresh, { new: true })
+            : await Credential.findOneAndUpdate({ ownerId }, { $setOnInsert: fresh }, { upsert: true, new: true });
+    } catch (e) {
+        if (e.code !== 11000) throw e;
+    }
+    cred = cred || await Credential.findOne({ ownerId });
+    if (cred.role !== role) throw new Error(`ID ${ownerId} is already used by a ${cred.role}`);
+    return { reused: cred.serialNumber !== store.serialNumber, credentials: toDeviceCredentials(cred) };
 }
 
 /**

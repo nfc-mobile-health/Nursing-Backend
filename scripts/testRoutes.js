@@ -208,6 +208,32 @@ async function main() {
         r = await api('GET', '/api/records/UNREGISTERED', null, { 'x-pin': '1234' });
         check('records of unregistered patient via patient PIN -> 404', r.status === 404);
 
+        console.log('\nConcurrent registration (finding 9)');
+        const reg = { nurseId: 'N9', name: 'n9', pointOfCare: 'hospital', pin: '5555' };
+        let burst = await Promise.all(Array.from({ length: 5 }, () => api('POST', '/api/nurses/register', reg)));
+        check('5 parallel first registers all succeed', burst.every(x => x.status === 201 || x.status === 200));
+        check('exactly one 201', burst.filter(x => x.status === 201).length === 1);
+        check('all got the same private key', new Set(burst.map(key)).size === 1 && !!key(burst[0]));
+        r = await api('POST', '/api/nurses/login', { nurseId: 'N9', pin: '5555' });
+        check('server holds that same key', key(r) === key(burst[0]));
+
+        await Credential.updateOne({ ownerId: 'N9' }, { expiresAt: new Date(Date.now() - 1000) });
+        burst = await Promise.all(Array.from({ length: 5 }, () => api('POST', '/api/nurses/register', reg)));
+        check('5 parallel re-registers on an expired key: one new key for all',
+            new Set(burst.map(key)).size === 1 && !!key(burst[0]) && key(burst[0]) !== key(r));
+        r = await api('POST', '/api/nurses/login', { nurseId: 'N9', pin: '5555' });
+        check('server holds that new key', key(r) === key(burst[0]));
+
+        burst = await Promise.all(Array.from({ length: 5 }, () =>
+            api('POST', '/api/patients/register', { patientId: 'P9', name: 'p9', pin: '6666' })));
+        check('5 parallel patient first registers: one 201, one key',
+            burst.filter(x => x.status === 201).length === 1 && burst.every(x => x.status < 300)
+            && new Set(burst.map(key)).size === 1 && !!key(burst[0]));
+        burst = await Promise.all(Array.from({ length: 3 }, () =>
+            api('POST', '/api/patients/register', { patientId: 'P10', name: 'p10', pin: '6666' })));
+        const wrong = await api('POST', '/api/patients/register', { patientId: 'P10', name: 'p10', pin: '0000' });
+        check('wrong PIN after a parallel create still -> 401, no key', wrong.status === 401 && !key(wrong));
+
         console.log('\nLegacy account without PIN');
         await mongoose.connection.collection('nurses').insertOne({ nurseId: 'N0', name: 'old', pointOfCare: 'hospital', pin: null });
         r = await api('POST', '/api/nurses/login', { nurseId: 'N0', pin: '1111' });
