@@ -8,7 +8,8 @@
     "dev": "nodemon server.js",
     "generate-ca": "node scripts/generateCA.js",
     "test:creds": "node scripts/testCredentials.js",
-    "test:pin": "node scripts/testPinAuth.js"
+    "test:pin": "node scripts/testPinAuth.js",
+    "test:routes": "node scripts/testRoutes.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
